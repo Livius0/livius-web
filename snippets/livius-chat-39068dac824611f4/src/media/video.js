@@ -10,9 +10,16 @@ const ENC_CODECS = ["avc1.640028", "avc1.4d0028", "avc1.42e028", "avc1.42e01f", 
 // Ultima configurazione che il browser ha accettato: si riprova subito quella (ogni prova
 // costa, e provarle tutte rendeva lento l'avvio di schermo e webcam).
 let lastPick = null;
+// Configurazioni che il browser dice di supportare ma poi falliscono (Firefox col profilo High):
+// non si riprovano.
+const badCfg = new Set();
+const cfgKey = (c) => c.codec + (c.avc ? "/annexb" : "/avc") + "/" + c.hardwareAcceleration;
+// Firefox e Safari non hanno MediaStreamTrackProcessor: lì cambiare il bitrate al volo
+// non è affidabile, si ricrea l'encoder.
+const LIVE_RECONFIG = typeof MediaStreamTrackProcessor !== "undefined";
 
 async function pickConfig(w, h, fps, kbps) {
-  if (lastPick) {
+  if (lastPick && !badCfg.has(cfgKey(lastPick.cfg))) {
     const cfg = { ...lastPick.cfg, width: w, height: h, bitrate: kbps * 1000, framerate: fps };
     try {
       const r = await VideoEncoder.isConfigSupported(cfg);
@@ -30,6 +37,7 @@ async function searchConfig(w, h, fps, kbps) {
       for (const hw of ["no-preference", "prefer-software"]) {
         const cfg = { codec, width: w, height: h, bitrate: kbps * 1000, framerate: fps, latencyMode: "realtime", hardwareAcceleration: hw };
         if (annexb) cfg.avc = { format: "annexb" };
+        if (badCfg.has(cfgKey(cfg))) continue;
         try {
           const r = await VideoEncoder.isConfigSupported(cfg);
           if (r && r.supported) return { cfg, annexb };
@@ -38,6 +46,12 @@ async function searchConfig(w, h, fps, kbps) {
     }
   }
   return null;
+}
+
+// Il pacchetto è già Annex B (inizia con 00 00 01 o 00 00 00 01)? Alcuni browser ignorano
+// il formato chiesto, quindi si guarda il contenuto.
+function isAnnexB(b) {
+  return b.length > 4 && b[0] === 0 && b[1] === 0 && (b[2] === 1 || (b[2] === 0 && b[3] === 1));
 }
 
 // Da avc (lunghezze di 4 byte) ad Annex B; sui fotogrammi chiave mette davanti SPS e PPS.
@@ -126,10 +140,23 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
             let b = new Uint8Array(chunk.byteLength);
             chunk.copyTo(b);
             const key = chunk.type === "key";
-            if (!pick.annexb) b = toAnnexB(b, desc, key);
+            if (!isAnnexB(b)) b = toAnnexB(b, desc, key);
+            if (!s.sentOne) {
+              s.sentOne = true;
+              console.info("[livius] video, primo pacchetto:", b.length, "byte", key ? "(chiave)" : "");
+            }
             onPacket(b, key, s.w, s.h);
           },
-          error: (e) => { console.warn("[livius] video, codifica:", e); s.enc = null; s.w = 0; },
+          error: (e) => {
+            console.warn("[livius] video, codifica:", e);
+            // Se non ha mai prodotto niente, questa configurazione non va: la prossima volta un'altra.
+            if (!s.sentOne) {
+              badCfg.add(cfgKey(pick.cfg));
+              lastPick = null;
+            }
+            s.enc = null;
+            s.w = 0;
+          },
         });
         enc.configure(pick.cfg);
         s.cfg = pick.cfg;
@@ -224,6 +251,13 @@ export function video_bitrate(kind, kbps) {
   const s = src[kind];
   if (!s) return;
   s.kbps = kbps;
+  if (!LIVE_RECONFIG) {
+    // Si ricrea l'encoder col nuovo bitrate al prossimo fotogramma (riparte da un fotogramma chiave).
+    try { s.enc && s.enc.close(); } catch (_) {}
+    s.enc = null;
+    s.w = 0;
+    return;
+  }
   if (s.enc && s.enc.state === "configured" && s.cfg) {
     try {
       s.cfg = { ...s.cfg, bitrate: kbps * 1000 };

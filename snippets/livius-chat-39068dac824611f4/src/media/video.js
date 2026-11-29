@@ -28,7 +28,7 @@ async function pickConfig(w, h, fps, kbps) {
     const cfg = { ...lastPick.cfg, width: w, height: h, bitrate: kbps * 1000, framerate: fps };
     try {
       const r = await VideoEncoder.isConfigSupported(cfg);
-      if (r && r.supported) return { cfg, annexb: lastPick.annexb, i420: lastPick.i420 };
+      if (r && r.supported) return { cfg, annexb: lastPick.annexb, fmt: lastPick.fmt };
     } catch (_) {}
   }
   const found = await searchConfig(w, h, fps, kbps);
@@ -36,10 +36,10 @@ async function pickConfig(w, h, fps, kbps) {
   return found;
 }
 
-// Immagine da codificare. Alcuni browser (Firefox con FFmpeg) non accettano le immagini RGB
-// del canvas: lì si converte in YUV 4:2:0 (I420).
-function makeFrame(canvas, g, w, h, ts, i420) {
-  if (!i420) return new VideoFrame(canvas, { timestamp: ts });
+// Immagine da codificare. Alcuni browser (Firefox con FFmpeg o VA-API) non accettano le
+// immagini RGB del canvas: lì si converte in YUV 4:2:0, I420 o NV12 (quello delle schede video).
+function makeFrame(canvas, g, w, h, ts, fmt) {
+  if (!fmt) return new VideoFrame(canvas, { timestamp: ts });
   const px = g.getImageData(0, 0, w, h).data;
   const cw = w >> 1, ch = h >> 1;
   const buf = new Uint8Array(w * h + 2 * cw * ch);
@@ -50,20 +50,28 @@ function makeFrame(canvas, g, w, h, ts, i420) {
       buf[o + x] = (66 * px[i] + 129 * px[i + 1] + 25 * px[i + 2] + 4224) >> 8;
     }
   }
+  const nv12 = fmt === "NV12";
   for (let y = 0; y < ch; y++) {
     for (let x = 0; x < cw; x++) {
       const i = (y * 2 * w + x * 2) * 4;
       const r = px[i], gg = px[i + 1], b = px[i + 2];
-      buf[U + y * cw + x] = (-38 * r - 74 * gg + 112 * b + 32896) >> 8;
-      buf[V + y * cw + x] = (112 * r - 94 * gg - 18 * b + 32896) >> 8;
+      const u = (-38 * r - 74 * gg + 112 * b + 32896) >> 8;
+      const v = (112 * r - 94 * gg - 18 * b + 32896) >> 8;
+      if (nv12) {
+        buf[U + (y * cw + x) * 2] = u;
+        buf[U + (y * cw + x) * 2 + 1] = v;
+      } else {
+        buf[U + y * cw + x] = u;
+        buf[V + y * cw + x] = v;
+      }
     }
   }
-  return new VideoFrame(buf, { format: "I420", codedWidth: w, codedHeight: h, timestamp: ts });
+  return new VideoFrame(buf, { format: nv12 ? "NV12" : "I420", codedWidth: w, codedHeight: h, timestamp: ts });
 }
 
 // Prova vera: si codifica un fotogramma. Firefox dice "supportato" a configurazioni che poi
 // falliscono, quindi non basta isConfigSupported.
-async function probe(cfg, i420) {
+async function probe(cfg, fmt) {
   const w = cfg.width, h = cfg.height;
   const canvas = new OffscreenCanvas(w, h);
   const g = canvas.getContext("2d", { willReadFrequently: true });
@@ -73,7 +81,7 @@ async function probe(cfg, i420) {
   const enc = new VideoEncoder({ output: () => { got = true; }, error: () => { failed = true; } });
   try {
     enc.configure(cfg);
-    const f = makeFrame(canvas, g, w, h, 0, i420);
+    const f = makeFrame(canvas, g, w, h, 0, fmt);
     enc.encode(f, { keyFrame: true });
     f.close();
     await Promise.race([enc.flush().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
@@ -88,7 +96,8 @@ async function searchConfig(w, h, fps, kbps) {
   for (const codec of ENC_CODECS) {
     for (const annexb of [true, false]) {
       // Prima la configurazione completa, poi quella minima (alcuni browser rifiutano le opzioni).
-      for (const hw of ["no-preference", "prefer-software", null]) {
+      // Firefox su Linux spesso sa codificare H.264 solo con la scheda video (VA-API).
+      for (const hw of FIREFOX ? ["prefer-hardware", "no-preference", null] : ["no-preference", "prefer-software", null]) {
         const cfg = { codec, width: w, height: h, bitrate: kbps * 1000, framerate: fps };
         if (hw) {
           cfg.latencyMode = "realtime";
@@ -102,8 +111,8 @@ async function searchConfig(w, h, fps, kbps) {
           ok = r && r.supported;
         } catch (_) {}
         if (!ok) continue;
-        for (const i420 of [false, true]) {
-          if (await probe(cfg, i420)) return { cfg, annexb, i420 };
+        for (const fmt of [null, "I420", "NV12"]) {
+          if (await probe(cfg, fmt)) return { cfg, annexb, fmt };
         }
         badCfg.add(cfgKey(cfg));
       }
@@ -165,9 +174,22 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   if (typeof VideoEncoder === "undefined") throw new Error("Questo browser non supporta il video (serve WebCodecs)");
   video_stop(kind);
   if (!(await pickConfig(1280, 720, fps, kbps))) throw new Error("questo browser non sa codificare il video H.264");
-  const stream = kind === 0
-    ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: fps }, audio: false })
-    : await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, frameRate: fps }, audio: false });
+  if (kind === 0 && !(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) {
+    throw new Error("questo browser non può condividere lo schermo (sul telefono usa l'app Android)");
+  }
+  let stream;
+  try {
+    stream = kind === 0
+      ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: fps }, audio: false })
+      : await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, frameRate: fps }, audio: false });
+  } catch (e) {
+    if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) {
+      throw new Error(kind === 0 ? "condivisione annullata" : "fotocamera bloccata. Consentila per questo sito (lucchetto accanto all'indirizzo) e, sul telefono, anche al browser nelle impostazioni di Android");
+    }
+    if (e && e.name === "NotFoundError") throw new Error("nessuna fotocamera trovata");
+    if (e && e.name === "NotReadableError") throw new Error("la fotocamera è usata da un'altra app");
+    throw e;
+  }
   const track = stream.getVideoTracks()[0];
   const el = document.createElement("video");
   el.muted = true;
@@ -196,8 +218,8 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
           video_stop(kind);
           return;
         }
-        console.info("[livius] video, codifica:", pick.cfg.codec, pick.annexb ? "annexb" : "avc", pick.i420 ? "I420" : "RGB", pick.cfg.hardwareAcceleration || "minima");
-        s.i420 = !!pick.i420;
+        console.info("[livius] video, codifica:", pick.cfg.codec, pick.annexb ? "annexb" : "avc", pick.fmt || "RGB", pick.cfg.hardwareAcceleration || "minima");
+        s.fmt = pick.fmt || null;
         let desc = null;
         let made = 0;
         const born = performance.now();
@@ -244,7 +266,7 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
     // si ricodifica l'ultima immagine, così chi entra a guardare la vede subito.
     s.timer = setInterval(() => {
       if (s.stopped || !s.key || !s.enc || s.enc.state !== "configured" || performance.now() - last < 400) return;
-      const f = makeFrame(canvas, g, s.w, s.h, Math.round((performance.now() - t0) * 1000), s.i420);
+      const f = makeFrame(canvas, g, s.w, s.h, Math.round((performance.now() - t0) * 1000), s.fmt);
       s.key = false;
       s.frames++;
       s.enc.encode(f, { keyFrame: true });
@@ -264,7 +286,7 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
           if (s.enc && s.enc.state === "configured" && s.enc.encodeQueueSize < 3) {
             last = now;
             g.drawImage(frame, 0, 0, s.w, s.h);
-            const f = makeFrame(canvas, g, s.w, s.h, Math.round((now - t0) * 1000), s.i420);
+            const f = makeFrame(canvas, g, s.w, s.h, Math.round((now - t0) * 1000), s.fmt);
             const key = s.key || s.frames % (fps * 3) === 0;
             s.key = false;
             s.frames++;
@@ -286,7 +308,7 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
       ensureEncoder(w, h);
       if (s.enc && s.enc.state === "configured" && s.enc.encodeQueueSize < 3) {
         g.drawImage(el, 0, 0, s.w, s.h);
-        const f = makeFrame(canvas, g, s.w, s.h, Math.round((performance.now() - t0) * 1000), s.i420);
+        const f = makeFrame(canvas, g, s.w, s.h, Math.round((performance.now() - t0) * 1000), s.fmt);
         const key = s.key || s.frames % (fps * 3) === 0;
         s.key = false;
         s.frames++;

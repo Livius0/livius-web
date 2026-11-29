@@ -43,9 +43,21 @@ export async function voce_start(onPacket) {
   if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") {
     throw new Error("Questo browser non supporta la voce (serve WebCodecs: Chrome, Edge, Firefox o Safari recenti)");
   }
-  stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-  });
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error("il browser non dà accesso al microfono (serve una pagina https)");
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+  } catch (e) {
+    if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) {
+      throw new Error("microfono bloccato. Consentilo per questo sito (lucchetto accanto all'indirizzo) e, sul telefono, anche al browser nelle impostazioni di Android (App, il browser, Autorizzazioni)");
+    }
+    if (e && e.name === "NotFoundError") throw new Error("nessun microfono trovato");
+    if (e && e.name === "NotReadableError") throw new Error("il microfono è usato da un'altra app");
+    throw e;
+  }
   // Alcuni telefoni non accettano 48 kHz fissi: si usa la frequenza del dispositivo e si
   // ricampiona qui (il codificatore Opus vuole 48 kHz).
   try { ctx = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" }); } catch (_) { ctx = new AudioContext({ latencyHint: "interactive" }); }

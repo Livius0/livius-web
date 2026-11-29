@@ -1,5 +1,5 @@
 // Cache dell'app: si apre anche con la rete lenta, e il browser la può installare.
-const CACHE = "livius-1795952795";
+const CACHE = "livius-1795958254";
 const FILES = ["./", "./index.html", "./livius_web.js", "./livius_web_bg.wasm", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
@@ -11,7 +11,8 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET" || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // "no-cache": si chiede sempre al server se il file è cambiato (niente codice vecchio).
+    fetch(e.request, { cache: "no-cache" })
       .then((r) => {
         const copy = r.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));

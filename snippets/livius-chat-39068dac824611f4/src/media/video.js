@@ -5,7 +5,12 @@ const CODEC = "avc1.640028";
 // Telefono: si legge il video più piccolo (meno memoria e meno scatti).
 const PHONE = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 // Per codificare: si prova dal migliore. Firefox (OpenH264) sa fare solo il profilo Baseline.
-const ENC_CODECS = ["avc1.640028", "avc1.4d0028", "avc1.42e028", "avc1.42e01f", "avc1.42001f"];
+// Su Firefox si parte direttamente dal Baseline: il profilo High dice di supportarlo ma poi
+// fallisce ("The given encoding is not supported").
+const FIREFOX = typeof navigator !== "undefined" && /firefox/i.test(navigator.userAgent);
+const ENC_CODECS = FIREFOX
+  ? ["avc1.42e01f", "avc1.42001f", "avc1.42e028", "avc1.4d0028", "avc1.640028"]
+  : ["avc1.640028", "avc1.4d0028", "avc1.42e028", "avc1.42e01f", "avc1.42001f"];
 
 // Ultima configurazione che il browser ha accettato: si riprova subito quella (ogni prova
 // costa, e provarle tutte rendeva lento l'avvio di schermo e webcam).
@@ -134,8 +139,11 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
         }
         console.info("[livius] video, codifica:", pick.cfg.codec, pick.annexb ? "annexb" : "avc");
         let desc = null;
+        let made = 0;
+        const born = performance.now();
         const enc = new VideoEncoder({
           output: (chunk, meta) => {
+            made++;
             if (meta && meta.decoderConfig && meta.decoderConfig.description) desc = meta.decoderConfig.description;
             let b = new Uint8Array(chunk.byteLength);
             chunk.copyTo(b);
@@ -149,8 +157,9 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
           },
           error: (e) => {
             console.warn("[livius] video, codifica:", e);
-            // Se non ha mai prodotto niente, questa configurazione non va: la prossima volta un'altra.
-            if (!s.sentOne) {
+            // Se fallisce subito (pochi fotogrammi o pochi secondi), questa configurazione non va:
+            // la prossima volta un'altra.
+            if (made < 30 || performance.now() - born < 5000) {
               badCfg.add(cfgKey(pick.cfg));
               lastPick = null;
             }

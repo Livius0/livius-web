@@ -21,6 +21,17 @@ const peers = new Map();
 // Suoni della soundboard da mescolare al microfono (li sentono tutti) e da sentire qui.
 let effetto = new Float32Array(0);
 
+// Sui telefoni (Chrome, Samsung Internet, Safari) l'audio parte solo dopo un tocco:
+// a ogni tocco o clic si risvegliano i contesti audio sospesi.
+function sveglia() {
+  for (const c of [ctx, fx]) {
+    if (c && c.state !== "running" && c.state !== "closed") c.resume().catch(() => {});
+  }
+}
+for (const ev of ["pointerdown", "touchend", "keydown", "click"]) {
+  document.addEventListener(ev, sveglia, { capture: true, passive: true });
+}
+
 function concat(a, b) {
   const c = new Float32Array(a.length + b.length);
   c.set(a, 0);
@@ -35,8 +46,11 @@ export async function voce_start(onPacket) {
   stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
   });
-  ctx = new AudioContext({ sampleRate: RATE });
-  if (ctx.state === "suspended") await ctx.resume();
+  // Alcuni telefoni non accettano 48 kHz fissi: si usa la frequenza del dispositivo e si
+  // ricampiona qui (il codificatore Opus vuole 48 kHz).
+  try { ctx = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" }); } catch (_) { ctx = new AudioContext({ latencyHint: "interactive" }); }
+  // Non si aspetta: sul telefono senza un tocco la promessa resterebbe ferma per sempre.
+  if (ctx.state !== "running") ctx.resume().catch(() => {});
 
   encoder = new AudioEncoder({
     output: (chunk) => {
@@ -51,8 +65,9 @@ export async function voce_start(onPacket) {
   // Microfono: blocchi da 20 ms al codificatore (solo quando si parla, con 300 ms di coda).
   const src = ctx.createMediaStreamSource(stream);
   micNode = ctx.createScriptProcessor(1024, 1, 1);
+  const inRate = ctx.sampleRate;
   micNode.onaudioprocess = (e) => {
-    acc = concat(acc, e.inputBuffer.getChannelData(0));
+    acc = concat(acc, inRate === RATE ? e.inputBuffer.getChannelData(0) : ricampiona(e.inputBuffer.getChannelData(0), inRate, RATE));
     while (acc.length >= FRAME) {
       const frame = acc.slice(0, FRAME);
       acc = acc.slice(FRAME);
@@ -84,10 +99,14 @@ export async function voce_start(onPacket) {
   micNode.connect(silent);
   silent.connect(ctx.destination);
 
-  // Uscita: mescola le code di tutti i peer.
+  // Uscita: mescola le code di tutti i peer (a 48 kHz; se il dispositivo va a un'altra
+  // frequenza si ricampiona l'uscita).
   outNode = ctx.createScriptProcessor(1024, 0, 1);
   outNode.onaudioprocess = (e) => {
-    const out = e.outputBuffer.getChannelData(0);
+    const real = e.outputBuffer.getChannelData(0);
+    const need = inRate === RATE ? real.length : Math.ceil(real.length * RATE / inRate);
+    const out = inRate === RATE ? real : new Float32Array(need);
+    real.fill(0);
     out.fill(0);
     if (deaf) return;
     for (const p of peers.values()) {
@@ -101,8 +120,26 @@ export async function voce_start(onPacket) {
       if (p.buf.length === 0) p.playing = false;
     }
     for (let i = 0; i < out.length; i++) out[i] = Math.max(-1, Math.min(1, out[i]));
+    if (out !== real) {
+      const r = ricampiona(out, RATE, inRate);
+      real.set(r.subarray(0, Math.min(r.length, real.length)));
+    }
   };
   outNode.connect(ctx.destination);
+}
+
+// Ricampionatore lineare (voce: basta e avanza).
+function ricampiona(x, from, to) {
+  const n = Math.floor(x.length * to / from);
+  const y = new Float32Array(n);
+  const k = from / to;
+  for (let i = 0; i < n; i++) {
+    const p = i * k;
+    const a = Math.floor(p);
+    const f = p - a;
+    y[i] = (x[a] || 0) * (1 - f) + (x[Math.min(a + 1, x.length - 1)] || 0) * f;
+  }
+  return y;
 }
 
 export function voce_stop() {

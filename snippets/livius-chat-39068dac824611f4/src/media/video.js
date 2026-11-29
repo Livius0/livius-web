@@ -2,10 +2,29 @@
 // dell'app (Annex B), e decodifica degli stream degli altri.
 
 const CODEC = "avc1.640028";
+// Telefono: si legge il video più piccolo (meno memoria e meno scatti).
+const PHONE = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 // Per codificare: si prova dal migliore. Firefox (OpenH264) sa fare solo il profilo Baseline.
 const ENC_CODECS = ["avc1.640028", "avc1.4d0028", "avc1.42e028", "avc1.42e01f", "avc1.42001f"];
 
+// Ultima configurazione che il browser ha accettato: si riprova subito quella (ogni prova
+// costa, e provarle tutte rendeva lento l'avvio di schermo e webcam).
+let lastPick = null;
+
 async function pickConfig(w, h, fps, kbps) {
+  if (lastPick) {
+    const cfg = { ...lastPick.cfg, width: w, height: h, bitrate: kbps * 1000, framerate: fps };
+    try {
+      const r = await VideoEncoder.isConfigSupported(cfg);
+      if (r && r.supported) return { cfg, annexb: lastPick.annexb };
+    } catch (_) {}
+  }
+  const found = await searchConfig(w, h, fps, kbps);
+  if (found) lastPick = found;
+  return found;
+}
+
+async function searchConfig(w, h, fps, kbps) {
   for (const codec of ENC_CODECS) {
     for (const annexb of [true, false]) {
       for (const hw of ["no-preference", "prefer-software"]) {
@@ -83,44 +102,92 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   const canvas = new OffscreenCanvas(2, 2);
   const g = canvas.getContext("2d");
   const t0 = performance.now();
+  function ensureEncoder(w, h) {
+    if (!s.failed && !s.choosing && (!s.enc || w !== s.w || h !== s.h)) {
+      try { s.enc && s.enc.close(); } catch (_) {}
+      s.w = w; s.h = h;
+      canvas.width = w; canvas.height = h;
+      s.enc = null;
+      s.choosing = true;
+      pickConfig(w, h, fps, s.kbps || kbps).then((pick) => {
+        s.choosing = false;
+        if (s.stopped) return;
+        if (!pick) {
+          console.warn("[livius] video: questo browser non sa codificare H.264");
+          s.failed = true;
+          video_stop(kind);
+          return;
+        }
+        console.info("[livius] video, codifica:", pick.cfg.codec, pick.annexb ? "annexb" : "avc");
+        let desc = null;
+        const enc = new VideoEncoder({
+          output: (chunk, meta) => {
+            if (meta && meta.decoderConfig && meta.decoderConfig.description) desc = meta.decoderConfig.description;
+            let b = new Uint8Array(chunk.byteLength);
+            chunk.copyTo(b);
+            const key = chunk.type === "key";
+            if (!pick.annexb) b = toAnnexB(b, desc, key);
+            onPacket(b, key, s.w, s.h);
+          },
+          error: (e) => { console.warn("[livius] video, codifica:", e); s.enc = null; s.w = 0; },
+        });
+        enc.configure(pick.cfg);
+        s.cfg = pick.cfg;
+        s.enc = enc;
+        s.key = true;
+      });
+    }
+  }
+  // Con MediaStreamTrackProcessor (Chrome, Edge) i fotogrammi arrivano dal flusso stesso, anche
+  // quando la scheda è in secondo piano (i timer lì rallentano a uno al secondo e il video si ferma).
+  if (typeof MediaStreamTrackProcessor !== "undefined") {
+    const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    s.reader = reader;
+    let last = 0;
+    // Schermo fermo (nessun fotogramma nuovo): se qualcuno chiede un fotogramma chiave
+    // si ricodifica l'ultima immagine, così chi entra a guardare la vede subito.
+    s.timer = setInterval(() => {
+      if (s.stopped || !s.key || !s.enc || s.enc.state !== "configured" || performance.now() - last < 400) return;
+      const f = new VideoFrame(canvas, { timestamp: Math.round((performance.now() - t0) * 1000) });
+      s.key = false;
+      s.frames++;
+      s.enc.encode(f, { keyFrame: true });
+      f.close();
+    }, 500);
+    (async () => {
+      while (!s.stopped) {
+        let r;
+        try { r = await reader.read(); } catch (_) { break; }
+        if (r.done) break;
+        const frame = r.value;
+        try {
+          const now = performance.now();
+          if (now - last < 1000 / fps - 2) continue;
+          const [w, h] = size(frame.displayWidth, frame.displayHeight, maxSide);
+          ensureEncoder(w, h);
+          if (s.enc && s.enc.state === "configured" && s.enc.encodeQueueSize < 3) {
+            last = now;
+            g.drawImage(frame, 0, 0, s.w, s.h);
+            const f = new VideoFrame(canvas, { timestamp: Math.round((now - t0) * 1000) });
+            const key = s.key || s.frames % (fps * 3) === 0;
+            s.key = false;
+            s.frames++;
+            s.enc.encode(f, { keyFrame: key });
+            f.close();
+          }
+        } finally {
+          frame.close();
+        }
+      }
+    })();
+    return;
+  }
   const tick = () => {
     if (s.stopped) return;
     const vw = el.videoWidth, vh = el.videoHeight;
     if (vw && vh) {
       const [w, h] = size(vw, vh, maxSide);
-      if (!s.failed && !s.choosing && (!s.enc || w !== s.w || h !== s.h)) {
-        try { s.enc && s.enc.close(); } catch (_) {}
-        s.w = w; s.h = h;
-        canvas.width = w; canvas.height = h;
-        s.enc = null;
-        s.choosing = true;
-        pickConfig(w, h, fps, kbps).then((pick) => {
-          s.choosing = false;
-          if (s.stopped) return;
-          if (!pick) {
-            console.warn("[livius] video: questo browser non sa codificare H.264");
-            s.failed = true;
-            video_stop(kind);
-            return;
-          }
-          console.info("[livius] video, codifica:", pick.cfg.codec, pick.annexb ? "annexb" : "avc");
-          let desc = null;
-          const enc = new VideoEncoder({
-            output: (chunk, meta) => {
-              if (meta && meta.decoderConfig && meta.decoderConfig.description) desc = meta.decoderConfig.description;
-              let b = new Uint8Array(chunk.byteLength);
-              chunk.copyTo(b);
-              const key = chunk.type === "key";
-              if (!pick.annexb) b = toAnnexB(b, desc, key);
-              onPacket(b, key, s.w, s.h);
-            },
-            error: (e) => { console.warn("[livius] video, codifica:", e); s.enc = null; s.w = 0; },
-          });
-          enc.configure(pick.cfg);
-          s.enc = enc;
-          s.key = true;
-        });
-      }
+      ensureEncoder(w, h);
       if (s.enc && s.enc.state === "configured" && s.enc.encodeQueueSize < 3) {
         g.drawImage(el, 0, 0, s.w, s.h);
         const f = new VideoFrame(canvas, { timestamp: Math.round((performance.now() - t0) * 1000) });
@@ -141,6 +208,8 @@ export function video_stop(kind) {
   if (!s) return;
   s.stopped = true;
   clearTimeout(s.timer);
+  clearInterval(s.timer);
+  try { s.reader && s.reader.cancel(); } catch (_) {}
   try { s.enc && s.enc.close(); } catch (_) {}
   s.stream.getTracks().forEach((t) => t.stop());
   src[kind] = null;
@@ -148,6 +217,21 @@ export function video_stop(kind) {
 
 export function video_active(kind) {
   return !!src[kind];
+}
+
+// Nuovo bitrate (qualità automatica dai resoconti di chi guarda), senza ricreare l'encoder.
+export function video_bitrate(kind, kbps) {
+  const s = src[kind];
+  if (!s) return;
+  s.kbps = kbps;
+  if (s.enc && s.enc.state === "configured" && s.cfg) {
+    try {
+      s.cfg = { ...s.cfg, bitrate: kbps * 1000 };
+      s.enc.configure(s.cfg);
+    } catch (e) {
+      console.warn("[livius] video, bitrate:", e);
+    }
+  }
 }
 
 export function video_key(kind) {
@@ -161,9 +245,10 @@ export function video_watch_start(id) {
   d.g = d.canvas.getContext("2d", { willReadFrequently: true });
   d.dec = new VideoDecoder({
     output: (f) => {
-      const w = f.displayWidth, h = f.displayHeight;
+      // Si legge in RGBA a ogni fotogramma: oltre 1280 di lato è troppa memoria per il browser.
+      const [w, h] = size(f.displayWidth, f.displayHeight, PHONE ? 960 : 1280);
       if (d.canvas.width !== w || d.canvas.height !== h) { d.canvas.width = w; d.canvas.height = h; }
-      d.g.drawImage(f, 0, 0);
+      d.g.drawImage(f, 0, 0, w, h);
       f.close();
       d.fresh = true;
     },
@@ -182,6 +267,10 @@ export function video_watch_push(id, data, key, ts) {
     video_watch_start(id);
     return video_watch_push(id, data, key, ts);
   }
+  // Decoder indietro: si salta al prossimo fotogramma chiave invece di accumulare.
+  if (key) d.waitKey = false;
+  if (d.waitKey) return true;
+  if (!key && d.dec.decodeQueueSize > 6) { d.waitKey = true; return false; }
   try {
     d.dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: ts, data }));
   } catch (e) { d.err = true; return false; }
@@ -192,6 +281,9 @@ export function video_watch_push(id, data, key, ts) {
 export function video_watch_take(id) {
   const d = dec.get(id);
   if (!d || !d.fresh) return null;
+  const now = performance.now();
+  if (d.lastTake && now - d.lastTake < 33) return null;
+  d.lastTake = now;
   d.fresh = false;
   const w = d.canvas.width, h = d.canvas.height;
   const img = d.g.getImageData(0, 0, w, h);

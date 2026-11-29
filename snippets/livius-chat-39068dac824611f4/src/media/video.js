@@ -18,7 +18,7 @@ let lastPick = null;
 // Configurazioni che il browser dice di supportare ma poi falliscono (Firefox col profilo High):
 // non si riprovano.
 const badCfg = new Set();
-const cfgKey = (c) => c.codec + (c.avc ? "/annexb" : "/avc") + "/" + c.hardwareAcceleration;
+const cfgKey = (c) => c.codec + (c.avc ? "/annexb" : "/avc") + "/" + (c.hardwareAcceleration || "min");
 // Firefox e Safari non hanno MediaStreamTrackProcessor: lì cambiare il bitrate al volo
 // non è affidabile, si ricrea l'encoder.
 const LIVE_RECONFIG = typeof MediaStreamTrackProcessor !== "undefined";
@@ -28,7 +28,7 @@ async function pickConfig(w, h, fps, kbps) {
     const cfg = { ...lastPick.cfg, width: w, height: h, bitrate: kbps * 1000, framerate: fps };
     try {
       const r = await VideoEncoder.isConfigSupported(cfg);
-      if (r && r.supported) return { cfg, annexb: lastPick.annexb };
+      if (r && r.supported) return { cfg, annexb: lastPick.annexb, i420: lastPick.i420 };
     } catch (_) {}
   }
   const found = await searchConfig(w, h, fps, kbps);
@@ -36,17 +36,76 @@ async function pickConfig(w, h, fps, kbps) {
   return found;
 }
 
+// Immagine da codificare. Alcuni browser (Firefox con FFmpeg) non accettano le immagini RGB
+// del canvas: lì si converte in YUV 4:2:0 (I420).
+function makeFrame(canvas, g, w, h, ts, i420) {
+  if (!i420) return new VideoFrame(canvas, { timestamp: ts });
+  const px = g.getImageData(0, 0, w, h).data;
+  const cw = w >> 1, ch = h >> 1;
+  const buf = new Uint8Array(w * h + 2 * cw * ch);
+  const U = w * h, V = U + cw * ch;
+  for (let y = 0; y < h; y++) {
+    let i = y * w * 4, o = y * w;
+    for (let x = 0; x < w; x++, i += 4) {
+      buf[o + x] = (66 * px[i] + 129 * px[i + 1] + 25 * px[i + 2] + 4224) >> 8;
+    }
+  }
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const i = (y * 2 * w + x * 2) * 4;
+      const r = px[i], gg = px[i + 1], b = px[i + 2];
+      buf[U + y * cw + x] = (-38 * r - 74 * gg + 112 * b + 32896) >> 8;
+      buf[V + y * cw + x] = (112 * r - 94 * gg - 18 * b + 32896) >> 8;
+    }
+  }
+  return new VideoFrame(buf, { format: "I420", codedWidth: w, codedHeight: h, timestamp: ts });
+}
+
+// Prova vera: si codifica un fotogramma. Firefox dice "supportato" a configurazioni che poi
+// falliscono, quindi non basta isConfigSupported.
+async function probe(cfg, i420) {
+  const w = cfg.width, h = cfg.height;
+  const canvas = new OffscreenCanvas(w, h);
+  const g = canvas.getContext("2d", { willReadFrequently: true });
+  g.fillStyle = "#336";
+  g.fillRect(0, 0, w, h);
+  let got = false, failed = false;
+  const enc = new VideoEncoder({ output: () => { got = true; }, error: () => { failed = true; } });
+  try {
+    enc.configure(cfg);
+    const f = makeFrame(canvas, g, w, h, 0, i420);
+    enc.encode(f, { keyFrame: true });
+    f.close();
+    await Promise.race([enc.flush().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
+  } catch (_) {
+    failed = true;
+  }
+  try { enc.close(); } catch (_) {}
+  return got && !failed;
+}
+
 async function searchConfig(w, h, fps, kbps) {
   for (const codec of ENC_CODECS) {
     for (const annexb of [true, false]) {
-      for (const hw of ["no-preference", "prefer-software"]) {
-        const cfg = { codec, width: w, height: h, bitrate: kbps * 1000, framerate: fps, latencyMode: "realtime", hardwareAcceleration: hw };
+      // Prima la configurazione completa, poi quella minima (alcuni browser rifiutano le opzioni).
+      for (const hw of ["no-preference", "prefer-software", null]) {
+        const cfg = { codec, width: w, height: h, bitrate: kbps * 1000, framerate: fps };
+        if (hw) {
+          cfg.latencyMode = "realtime";
+          cfg.hardwareAcceleration = hw;
+        }
         if (annexb) cfg.avc = { format: "annexb" };
         if (badCfg.has(cfgKey(cfg))) continue;
+        let ok = false;
         try {
           const r = await VideoEncoder.isConfigSupported(cfg);
-          if (r && r.supported) return { cfg, annexb };
+          ok = r && r.supported;
         } catch (_) {}
+        if (!ok) continue;
+        for (const i420 of [false, true]) {
+          if (await probe(cfg, i420)) return { cfg, annexb, i420 };
+        }
+        badCfg.add(cfgKey(cfg));
       }
     }
   }
@@ -119,7 +178,7 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   src[kind] = s;
   track.onended = () => video_stop(kind);
   const canvas = new OffscreenCanvas(2, 2);
-  const g = canvas.getContext("2d");
+  const g = canvas.getContext("2d", { willReadFrequently: true });
   const t0 = performance.now();
   function ensureEncoder(w, h) {
     if (!s.failed && !s.choosing && (!s.enc || w !== s.w || h !== s.h)) {
@@ -137,7 +196,8 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
           video_stop(kind);
           return;
         }
-        console.info("[livius] video, codifica:", pick.cfg.codec, pick.annexb ? "annexb" : "avc");
+        console.info("[livius] video, codifica:", pick.cfg.codec, pick.annexb ? "annexb" : "avc", pick.i420 ? "I420" : "RGB", pick.cfg.hardwareAcceleration || "minima");
+        s.i420 = !!pick.i420;
         let desc = null;
         let made = 0;
         const born = performance.now();
@@ -184,7 +244,7 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
     // si ricodifica l'ultima immagine, così chi entra a guardare la vede subito.
     s.timer = setInterval(() => {
       if (s.stopped || !s.key || !s.enc || s.enc.state !== "configured" || performance.now() - last < 400) return;
-      const f = new VideoFrame(canvas, { timestamp: Math.round((performance.now() - t0) * 1000) });
+      const f = makeFrame(canvas, g, s.w, s.h, Math.round((performance.now() - t0) * 1000), s.i420);
       s.key = false;
       s.frames++;
       s.enc.encode(f, { keyFrame: true });
@@ -204,7 +264,7 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
           if (s.enc && s.enc.state === "configured" && s.enc.encodeQueueSize < 3) {
             last = now;
             g.drawImage(frame, 0, 0, s.w, s.h);
-            const f = new VideoFrame(canvas, { timestamp: Math.round((now - t0) * 1000) });
+            const f = makeFrame(canvas, g, s.w, s.h, Math.round((now - t0) * 1000), s.i420);
             const key = s.key || s.frames % (fps * 3) === 0;
             s.key = false;
             s.frames++;
@@ -226,7 +286,7 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
       ensureEncoder(w, h);
       if (s.enc && s.enc.state === "configured" && s.enc.encodeQueueSize < 3) {
         g.drawImage(el, 0, 0, s.w, s.h);
-        const f = new VideoFrame(canvas, { timestamp: Math.round((performance.now() - t0) * 1000) });
+        const f = makeFrame(canvas, g, s.w, s.h, Math.round((performance.now() - t0) * 1000), s.i420);
         const key = s.key || s.frames % (fps * 3) === 0;
         s.key = false;
         s.frames++;

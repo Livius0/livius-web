@@ -12,7 +12,10 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #1e1f22; touch-action: none; }
-  canvas#livius { position: fixed; inset: 0; width: 100%; height: 100%; outline: none; }
+  /* Su iPhone l'app non va sotto l'orologio, la tacca e la barra in basso. */
+  canvas#livius { position: fixed; top: env(safe-area-inset-top, 0px); left: env(safe-area-inset-left, 0px); outline: none;
+    width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); }
   #caricamento { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
     color: #dbdee1; font: 16px system-ui, sans-serif; }
   #caricamento img { width: 96px; height: 96px; border-radius: 22px; }
@@ -20,7 +23,7 @@
     background: #2b2d31; color: #dbdee1; border-radius: 12px; padding: 6px 8px 6px 14px; font: 14px system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
   #installa button { border: 0; border-radius: 8px; padding: 6px 12px; background: #e07a3f; color: #fff; font: 600 14px system-ui, sans-serif; cursor: pointer; }
   #installa span { cursor: pointer; padding: 0 6px; color: #949ba4; }
-  #ios { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 5; display: none; max-width: 92%;
+  #ios { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 10px); transform: translateX(-50%); z-index: 5; display: none; max-width: 92%;
     background: #2b2d31; color: #dbdee1; border-radius: 12px; padding: 10px 14px; font: 14px system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
   #ios b { color: #e07a3f; }
 </style>
@@ -45,7 +48,9 @@
   // iPhone e iPad: Safari non ha il pulsante, si spiega come fare.
   const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !standalone && !localStorage.getItem("ios-ok")) {
+    // In alto e solo per un po': in basso copriva i pulsanti (es. "Accetta" della privacy).
     document.getElementById("ios").style.display = "block";
+    setTimeout(() => { document.getElementById("ios").style.display = "none"; }, 12000);
   }
   document.getElementById("ios-x").addEventListener("click", () => { localStorage.setItem("ios-ok", "1"); document.getElementById("ios").style.display = "none"; });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");

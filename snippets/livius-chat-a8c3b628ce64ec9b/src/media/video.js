@@ -196,11 +196,12 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   el.playsInline = true;
   el.srcObject = stream;
   await el.play();
-  const s = { stream, el, enc: null, w: 0, h: 0, timer: null, key: true, frames: 0, stopped: false };
+  const s = { stream, el, track, enc: null, w: 0, h: 0, timer: null, key: true, frames: 0, stopped: false, fps };
   src[kind] = s;
-  track.onended = () => video_stop(kind);
+  track.onended = () => { if (s.track === track) video_stop(kind); };
   const canvas = new OffscreenCanvas(2, 2);
   const g = canvas.getContext("2d", { willReadFrequently: true });
+  s.canvas = canvas;
   const t0 = performance.now();
   function ensureEncoder(w, h) {
     if (!s.failed && !s.choosing && (!s.enc || w !== s.w || h !== s.h)) {
@@ -259,8 +260,6 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   // Con MediaStreamTrackProcessor (Chrome, Edge) i fotogrammi arrivano dal flusso stesso, anche
   // quando la scheda è in secondo piano (i timer lì rallentano a uno al secondo e il video si ferma).
   if (typeof MediaStreamTrackProcessor !== "undefined") {
-    const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
-    s.reader = reader;
     let last = 0;
     // Schermo fermo (nessun fotogramma nuovo): se qualcuno chiede un fotogramma chiave
     // si ricodifica l'ultima immagine, così chi entra a guardare la vede subito.
@@ -272,8 +271,11 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
       s.enc.encode(f, { keyFrame: true });
       f.close();
     }, 500);
-    (async () => {
-      while (!s.stopped) {
+    // Legge i fotogrammi di una traccia finché è quella in uso (cambiando fotocamera si riparte).
+    s.pump = async (tr) => {
+      const reader = new MediaStreamTrackProcessor({ track: tr }).readable.getReader();
+      s.reader = reader;
+      while (!s.stopped && s.track === tr) {
         let r;
         try { r = await reader.read(); } catch (_) { break; }
         if (r.done) break;
@@ -297,7 +299,8 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
           frame.close();
         }
       }
-    })();
+    };
+    s.pump(track);
     return;
   }
   const tick = () => {
@@ -331,6 +334,62 @@ export function video_stop(kind) {
   try { s.enc && s.enc.close(); } catch (_) {}
   s.stream.getTracks().forEach((t) => t.stop());
   src[kind] = null;
+}
+
+// Anteprima piccola di quello che si sta mandando: [w, h, rgba] o null se non c'è niente di nuovo.
+let prevCanvas = null, prevG = null;
+export function video_preview_take(kind) {
+  const s = src[kind];
+  if (!s || !s.canvas || !s.w || !s.frames) return null;
+  const now = performance.now();
+  if ((s.prevAt && now - s.prevAt < 66) || s.prevFrame === s.frames) return null;
+  s.prevAt = now;
+  s.prevFrame = s.frames;
+  const k = Math.min(1, 480 / s.w);
+  const w = Math.max(2, Math.round((s.w * k) / 2) * 2), h = Math.max(2, Math.round((s.h * k) / 2) * 2);
+  if (!prevCanvas) {
+    prevCanvas = new OffscreenCanvas(w, h);
+    prevG = prevCanvas.getContext("2d", { willReadFrequently: true });
+  }
+  if (prevCanvas.width !== w || prevCanvas.height !== h) { prevCanvas.width = w; prevCanvas.height = h; }
+  prevG.drawImage(s.canvas, 0, 0, w, h);
+  return [w, h, new Uint8Array(prevG.getImageData(0, 0, w, h).data.buffer)];
+}
+
+// Passa alla fotocamera successiva (sul telefono: frontale / posteriore). Ritorna il nome.
+export async function video_switch_camera() {
+  const s = src[1];
+  if (!s) throw new Error("la webcam è spenta");
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+  const cur = s.track.getSettings().deviceId;
+  let next;
+  if (devs.length > 1) {
+    const i = devs.findIndex((d) => d.deviceId === cur);
+    next = { deviceId: { exact: devs[(i + 1) % devs.length].deviceId } };
+  } else {
+    // Alcuni telefoni elencano una sola fotocamera: si prova a cambiare lato.
+    const facing = s.track.getSettings().facingMode === "environment" ? "user" : "environment";
+    next = { facingMode: { exact: facing } };
+  }
+  // Su molti telefoni non si possono tenere aperte due fotocamere: prima si chiude quella vecchia.
+  const old = s.stream;
+  old.getTracks().forEach((t) => t.stop());
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { ...next, width: 1280, height: 720, frameRate: s.fps }, audio: false });
+  } catch (e) {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, frameRate: s.fps }, audio: false });
+  }
+  const track = stream.getVideoTracks()[0];
+  s.stream = stream;
+  s.track = track;
+  track.onended = () => { if (s.track === track) video_stop(1); };
+  try { s.reader && s.reader.cancel(); } catch (_) {}
+  s.el.srcObject = stream;
+  try { await s.el.play(); } catch (_) {}
+  s.key = true;
+  if (s.pump) s.pump(track);
+  return track.label || "";
 }
 
 export function video_active(kind) {

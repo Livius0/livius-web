@@ -39,6 +39,21 @@ function concat(a, b) {
   return c;
 }
 
+// Microfono con le opzioni migliori; se il browser le rifiuta (alcuni rispondono "permesso negato"
+// anche solo per le opzioni) si riprova con la richiesta più semplice.
+async function apriMicrofono() {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+  } catch (e) {
+    if (e && (e.name === "NotAllowedError" || e.name === "OverconstrainedError" || e.name === "TypeError")) {
+      return await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+    throw e;
+  }
+}
+
 export async function voce_start(onPacket) {
   if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") {
     throw new Error("Questo browser non supporta la voce (serve WebCodecs: Chrome, Edge, Firefox o Safari recenti)");
@@ -47,15 +62,21 @@ export async function voce_start(onPacket) {
     throw new Error("il browser non dà accesso al microfono (serve una pagina https)");
   }
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    });
+    stream = await apriMicrofono();
   } catch (e) {
-    if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) {
-      throw new Error("microfono bloccato. Consentilo per questo sito (lucchetto accanto all'indirizzo) e, sul telefono, anche al browser nelle impostazioni di Android (App, il browser, Autorizzazioni)");
-    }
     if (e && e.name === "NotFoundError") throw new Error("nessun microfono trovato");
     if (e && e.name === "NotReadableError") throw new Error("il microfono è usato da un'altra app");
+    if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) {
+      // Il sito ha il permesso ma il browser no: lo blocca Android, e il browser non lo chiede
+      // nemmeno (succede con Samsung Internet).
+      let stato = "";
+      try { stato = (await navigator.permissions.query({ name: "microphone" })).state; } catch (_) {}
+      const sistema = stato === "granted" || /system|sistema/i.test(e.message || "");
+      const motivo = e.message ? ` (${e.message})` : "";
+      throw new Error(sistema
+        ? "Android non lascia usare il microfono al browser. Apri Impostazioni di Android, App, il tuo browser (es. Samsung Internet), Autorizzazioni, Microfono: Consenti. Poi ricarica la pagina" + motivo
+        : "microfono bloccato. Consentilo per questo sito (lucchetto accanto all'indirizzo, Autorizzazioni) e ricarica la pagina" + motivo);
+    }
     throw e;
   }
   // Alcuni telefoni non accettano 48 kHz fissi: si usa la frequenza del dispositivo e si

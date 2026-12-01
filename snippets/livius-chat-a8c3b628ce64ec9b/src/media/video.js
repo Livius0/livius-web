@@ -170,10 +170,115 @@ function size(w, h, max) {
 }
 
 // Avvia la condivisione (0 schermo, 1 webcam). onPacket(dati, key, w, h).
+// ---------------------------------------------------------------- codifica via WebRTC
+// Alcuni browser (Firefox) non sanno codificare H.264 con WebCodecs, ma lo sanno fare dentro
+// WebRTC (come per Teams). Si apre una connessione WebRTC della pagina con sé stessa, il
+// browser comprime il video e un "transform" prende i fotogrammi H.264 già pronti, che poi
+// partono col sistema di sempre. Chi guarda non vede differenze.
+const RTC_OK = typeof RTCPeerConnection !== "undefined" && typeof RTCRtpScriptTransform !== "undefined";
+const RTC_WORKER = `
+let tr = null;
+onrtctransform = (e) => {
+  tr = e.transformer;
+  tr.readable.pipeThrough(new TransformStream({
+    transform(f, ctl) {
+      if (f.data && f.data.byteLength) {
+        const copy = f.data.slice(0);
+        postMessage({ data: copy, key: f.type === "key" }, [copy]);
+      }
+      ctl.enqueue(f);
+    },
+  })).pipeTo(tr.writable).catch(() => {});
+};
+onmessage = (m) => {
+  if (m.data !== "key" || !tr) return;
+  if (tr.generateKeyFrame) tr.generateKeyFrame().catch(() => postMessage({ nokey: true }));
+  else postMessage({ nokey: true });
+};
+`;
+
+async function rtcStart(s, track, maxSide, fps, kbps, onPacket) {
+  const set = track.getSettings();
+  const tw = set.width || 1280, th = set.height || 720;
+  const scale = Math.max(1, Math.max(tw, th) / maxSide);
+  s.w = Math.round(tw / scale / 2) * 2;
+  s.h = Math.round(th / scale / 2) * 2;
+  const worker = new Worker(URL.createObjectURL(new Blob([RTC_WORKER], { type: "text/javascript" })));
+  const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate).catch(() => {});
+  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate).catch(() => {});
+  const tx = a.addTransceiver(track, { direction: "sendonly", sendEncodings: [{ maxBitrate: kbps * 1000, maxFramerate: fps, scaleResolutionDownBy: scale }] });
+  // Solo H.264 (lo leggono tutti: app per PC, Android e browser).
+  try {
+    const caps = RTCRtpSender.getCapabilities("video").codecs.filter((c) => /h264/i.test(c.mimeType));
+    const pm1 = caps.filter((c) => /packetization-mode=1/.test(c.sdpFmtpLine || ""));
+    if (caps.length) tx.setCodecPreferences(pm1.length ? pm1 : caps);
+  } catch (_) {}
+  tx.sender.transform = new RTCRtpScriptTransform(worker, { side: "send" });
+  worker.onmessage = (m) => {
+    if (s.stopped) return;
+    if (m.data.nokey) return rtcForceKey(s);
+    let buf = new Uint8Array(m.data.data);
+    if (!isAnnexB(buf)) return; // WebRTC dà sempre Annex B per H.264; altro (VP8) non si manda
+    s.frames++;
+    if (!s.sentOne) {
+      s.sentOne = true;
+      console.info("[livius] video, codifica via WebRTC, primo pacchetto:", buf.length, "byte");
+    }
+    onPacket(buf, !!m.data.key, s.w, s.h);
+  };
+  b.ontrack = () => {}; // quello che arriva dall'altra parte non serve
+  const offer = await a.createOffer();
+  if (!/H264/i.test(offer.sdp)) throw new Error("questo browser non sa codificare il video H.264");
+  await a.setLocalDescription(offer);
+  await b.setRemoteDescription(offer);
+  const answer = await b.createAnswer();
+  await b.setLocalDescription(answer);
+  await a.setRemoteDescription(answer);
+  s.rtc = { a, b, worker, sender: tx.sender, scale };
+  s.cfg = null;
+  // Fotogramma chiave ogni 3 secondi (per chi entra a metà) e su richiesta.
+  s.timer = setInterval(() => { if (s.key || ++s.keyTick % 3 === 0) { s.key = false; worker.postMessage("key"); } }, 1000);
+  s.keyTick = 0;
+  console.info("[livius] video, codifica: H.264 via WebRTC");
+}
+
+// Il browser non sa chiedere un fotogramma chiave dal transform (Chrome): si spegne e si
+// riaccende l'invio, e l'encoder riparte da un fotogramma chiave.
+async function rtcForceKey(s) {
+  const now = performance.now();
+  if (s.rtc.forcedAt && now - s.rtc.forcedAt < 1500) return;
+  s.rtc.forcedAt = now;
+  try {
+    const p = s.rtc.sender.getParameters();
+    p.encodings[0].active = false;
+    await s.rtc.sender.setParameters(p);
+    const q = s.rtc.sender.getParameters();
+    q.encodings[0].active = true;
+    await s.rtc.sender.setParameters(q);
+  } catch (_) {}
+}
+
+function rtcBitrate(s, kbps) {
+  try {
+    const p = s.rtc.sender.getParameters();
+    if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+    p.encodings[0].maxBitrate = kbps * 1000;
+    s.rtc.sender.setParameters(p).catch(() => {});
+  } catch (_) {}
+}
+
+function rtcStop(s) {
+  try { s.rtc.a.close(); s.rtc.b.close(); } catch (_) {}
+  try { s.rtc.worker.terminate(); } catch (_) {}
+}
+
 export async function video_start(kind, maxSide, fps, kbps, onPacket) {
-  if (typeof VideoEncoder === "undefined") throw new Error("Questo browser non supporta il video (serve WebCodecs)");
   video_stop(kind);
-  if (!(await pickConfig(1280, 720, fps, kbps))) throw new Error("questo browser non sa codificare il video H.264");
+  // WebCodecs se sa codificare H.264, altrimenti WebRTC (Firefox).
+  const wc = typeof VideoEncoder !== "undefined" && !FIREFOX && (await pickConfig(1280, 720, fps, kbps));
+  const useRtc = !wc && RTC_OK;
+  if (!wc && !useRtc) throw new Error("questo browser non sa codificare il video H.264");
   if (kind === 0 && !(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) {
     throw new Error("questo browser non può condividere lo schermo (sul telefono usa l'app Android)");
   }
@@ -199,6 +304,15 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   const s = { stream, el, track, enc: null, w: 0, h: 0, timer: null, key: true, frames: 0, stopped: false, fps };
   src[kind] = s;
   track.onended = () => { if (s.track === track) video_stop(kind); };
+  if (useRtc) {
+    try {
+      await rtcStart(s, track, maxSide, fps, kbps, onPacket);
+    } catch (e) {
+      video_stop(kind);
+      throw e;
+    }
+    return;
+  }
   const canvas = new OffscreenCanvas(2, 2);
   const g = canvas.getContext("2d", { willReadFrequently: true });
   s.canvas = canvas;
@@ -332,6 +446,7 @@ export function video_stop(kind) {
   clearInterval(s.timer);
   try { s.reader && s.reader.cancel(); } catch (_) {}
   try { s.enc && s.enc.close(); } catch (_) {}
+  if (s.rtc) rtcStop(s);
   s.stream.getTracks().forEach((t) => t.stop());
   src[kind] = null;
 }
@@ -340,7 +455,9 @@ export function video_stop(kind) {
 let prevCanvas = null, prevG = null;
 export function video_preview_take(kind) {
   const s = src[kind];
-  if (!s || !s.canvas || !s.w || !s.frames) return null;
+  if (!s || !s.w || !s.frames) return null;
+  const from = s.rtc ? s.el : s.canvas;
+  if (!from) return null;
   const now = performance.now();
   if ((s.prevAt && now - s.prevAt < 66) || s.prevFrame === s.frames) return null;
   s.prevAt = now;
@@ -352,7 +469,7 @@ export function video_preview_take(kind) {
     prevG = prevCanvas.getContext("2d", { willReadFrequently: true });
   }
   if (prevCanvas.width !== w || prevCanvas.height !== h) { prevCanvas.width = w; prevCanvas.height = h; }
-  prevG.drawImage(s.canvas, 0, 0, w, h);
+  prevG.drawImage(from, 0, 0, w, h);
   return [w, h, new Uint8Array(prevG.getImageData(0, 0, w, h).data.buffer)];
 }
 
@@ -387,6 +504,7 @@ export async function video_switch_camera() {
   try { s.reader && s.reader.cancel(); } catch (_) {}
   s.el.srcObject = stream;
   try { await s.el.play(); } catch (_) {}
+  if (s.rtc) await s.rtc.sender.replaceTrack(track);
   s.key = true;
   if (s.pump) s.pump(track);
   return track.label || "";
@@ -401,6 +519,7 @@ export function video_bitrate(kind, kbps) {
   const s = src[kind];
   if (!s) return;
   s.kbps = kbps;
+  if (s.rtc) return rtcBitrate(s, kbps);
   if (!LIVE_RECONFIG) {
     // Si ricrea l'encoder col nuovo bitrate al prossimo fotogramma (riparte da un fotogramma chiave).
     try { s.enc && s.enc.close(); } catch (_) {}

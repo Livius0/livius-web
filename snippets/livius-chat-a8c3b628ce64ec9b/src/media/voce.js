@@ -240,6 +240,42 @@ export function suono_play(pcm) {
   } catch (e) {}
 }
 
+// Suoni d'ambiente in loop (uccellini, vento, traffico, musica del casinò): il volume scivola.
+const amb = new Map();
+export function ambiente_carica(id, bytes, vol) {
+  try {
+    if (!fx) fx = new AudioContext({ sampleRate: RATE });
+    if (fx.state === "suspended") fx.resume();
+    const g = fx.createGain();
+    g.gain.value = 0;
+    g.connect(fx.destination);
+    const a = { g, src: null, vol };
+    amb.set(id, a);
+    fx.decodeAudioData(new Uint8Array(bytes).buffer.slice(0)).then((buf) => {
+      const s = fx.createBufferSource();
+      s.buffer = buf;
+      s.loop = true;
+      // L'mp3 ha un filo di silenzio all'inizio e alla fine: il loop salta quei pezzi.
+      const d = buf.getChannelData(0);
+      let i0 = 0, i1 = d.length - 1;
+      while (i0 < d.length && Math.abs(d[i0]) < 1e-4) i0++;
+      while (i1 > i0 && Math.abs(d[i1]) < 1e-4) i1--;
+      if (i1 > i0) { s.loopStart = i0 / buf.sampleRate; s.loopEnd = (i1 + 1) / buf.sampleRate; }
+      s.connect(g);
+      s.start(0, s.loopStart || 0);
+      a.src = s;
+      g.gain.setTargetAtTime(a.vol, fx.currentTime, 0.25);
+    }).catch((e) => console.warn("[livius] ambiente:", e));
+  } catch (e) {}
+}
+export function ambiente_volume(id, vol) {
+  const a = amb.get(id);
+  if (!a || !fx) return;
+  a.vol = vol;
+  if (fx.state === "suspended" && vol > 0) fx.resume();
+  a.g.gain.setTargetAtTime(vol, fx.currentTime, 0.25);
+}
+
 // Suono della soundboard (file mp3/wav/ogg): decodificato dal browser.
 export async function voce_effetto(file) {
   if (!ctx) return;

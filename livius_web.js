@@ -1,6 +1,6 @@
 import { archivio_carica, archivio_scrivi, archivio_togli, scarica_file, scegli_file } from './snippets/livius-chat-a8c3b628ce64ec9b/src/archivio.js';
 import { video_bitrate, video_start, video_switch_camera, video_watch_error, video_watch_push, video_watch_start, video_watch_stop, video_watch_take } from './snippets/livius-chat-a8c3b628ce64ec9b/src/media/video.js';
-import { suono_play, voce_deaf, voce_effetto, voce_mute, voce_play } from './snippets/livius-chat-a8c3b628ce64ec9b/src/media/voce.js';
+import { ambiente_carica, suono_play, voce_deaf, voce_effetto, voce_mute, voce_play } from './snippets/livius-chat-a8c3b628ce64ec9b/src/media/voce.js';
 import * as import1 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/voce.js"
 import * as import2 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/voce.js"
 import * as import3 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/video.js"
@@ -8,7 +8,8 @@ import * as import4 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/vide
 import * as import5 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/voce.js"
 import * as import6 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/video.js"
 import * as import7 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/video.js"
-import * as import8 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/archivio.js"
+import * as import8 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/voce.js"
+import * as import9 from "./snippets/livius-chat-a8c3b628ce64ec9b/src/archivio.js"
 
 
 export class IntoUnderlyingByteSource {
@@ -234,6 +235,9 @@ function __wbg_get_imports() {
         __wbg_altKey_f158b37d4bccf5ff: function(arg0) {
             const ret = arg0.altKey;
             return ret;
+        },
+        __wbg_ambiente_carica_537da6d9c5c30a82: function(arg0, arg1, arg2, arg3) {
+            ambiente_carica(arg0, getArrayU8FromWasm0(arg1, arg2), arg3);
         },
         __wbg_appendChild_dbf7ad2f48413560: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.appendChild(arg1);
@@ -2059,7 +2063,8 @@ function __wbg_get_imports() {
         "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/voce.js": import5,
         "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/video.js": import6,
         "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/video.js": import7,
-        "./snippets/livius-chat-a8c3b628ce64ec9b/src/archivio.js": import8,
+        "./snippets/livius-chat-a8c3b628ce64ec9b/src/media/voce.js": import8,
+        "./snippets/livius-chat-a8c3b628ce64ec9b/src/archivio.js": import9,
     };
 }
 

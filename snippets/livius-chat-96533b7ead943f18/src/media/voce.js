@@ -277,14 +277,18 @@ export function ambiente_volume(id, vol) {
 }
 
 // Suono della soundboard (file mp3/wav/ogg): decodificato dal browser.
-export async function voce_effetto(file) {
+export async function voce_effetto(file, vol) {
   if (!ctx) return;
   try {
     const buf = await ctx.decodeAudioData(new Uint8Array(file).buffer);
     const ch = buf.getChannelData(0);
     effetto = concat(effetto, ch.slice(0, RATE * 15));
     const me = peers.get("__io") || { buf: new Float32Array(0), playing: false, dec: { close() {}, state: "closed" } };
-    me.buf = concat(me.buf, ch.slice(0, RATE * 15));
+    // Copia per le nostre casse col volume della soundboard scelto da noi.
+    const mine = ch.slice(0, RATE * 15);
+    const v = typeof vol === "number" ? vol : 1;
+    if (v !== 1) for (let i = 0; i < mine.length; i++) mine[i] *= v;
+    me.buf = concat(me.buf, mine);
     peers.set("__io", me);
   } catch (e) { console.warn("[livius] suono:", e); }
 }

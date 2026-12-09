@@ -1,6 +1,6 @@
 import { archivio_carica, archivio_scrivi, archivio_togli, scarica_file, scegli_file } from './snippets/livius-chat-96533b7ead943f18/src/archivio.js';
 import { video_bitrate, video_start, video_switch_camera, video_watch_error, video_watch_push, video_watch_start, video_watch_stop, video_watch_take } from './snippets/livius-chat-96533b7ead943f18/src/media/video.js';
-import { ambiente_carica, suono_play, voce_deaf, voce_effetto, voce_mute, voce_play } from './snippets/livius-chat-96533b7ead943f18/src/media/voce.js';
+import { ambiente_carica, motore_loop, suono_play, voce_deaf, voce_effetto, voce_mute, voce_play } from './snippets/livius-chat-96533b7ead943f18/src/media/voce.js';
 import * as import1 from "./snippets/livius-chat-96533b7ead943f18/src/media/voce.js"
 import * as import2 from "./snippets/livius-chat-96533b7ead943f18/src/media/voce.js"
 import * as import3 from "./snippets/livius-chat-96533b7ead943f18/src/media/video.js"
@@ -1269,6 +1269,9 @@ function __wbg_get_imports() {
         __wbg_metaKey_34b378e7ba352fd6: function(arg0) {
             const ret = arg0.metaKey;
             return ret;
+        },
+        __wbg_motore_loop_e11790ba2ed8aedf: function(arg0, arg1, arg2, arg3, arg4) {
+            motore_loop(arg0, getArrayU8FromWasm0(arg1, arg2), arg3, arg4);
         },
         __wbg_msCrypto_d5f06fad6bf1409b: function(arg0) {
             const ret = arg0.msCrypto;

@@ -276,6 +276,37 @@ export function ambiente_volume(id, vol) {
   a.g.gain.setTargetAtTime(vol, fx.currentTime, 0.25);
 }
 
+// Loop dei veicoli (motore, motorino, sirena): PCM a 16 bit e 32 kHz, in loop; i giri cambiano la velocità.
+const mot = new Map();
+export function motore_loop(id, bytes, vol, pitch) {
+  try {
+    if (!fx) fx = new AudioContext({ sampleRate: RATE });
+    if (fx.state === "suspended" && vol > 0) fx.resume();
+    let m = mot.get(id);
+    if (!m) {
+      if (vol <= 0.0005) return;
+      const n = bytes.length >> 1;
+      const b = fx.createBuffer(1, n, 32000);
+      const d = b.getChannelData(0);
+      const v = new DataView(new Uint8Array(bytes).buffer);
+      for (let i = 0; i < n; i++) d[i] = v.getInt16(i * 2, true) / 32768;
+      const g = fx.createGain();
+      g.gain.value = 0;
+      g.connect(fx.destination);
+      const s = fx.createBufferSource();
+      s.buffer = b;
+      s.loop = true;
+      s.playbackRate.value = pitch;
+      s.connect(g);
+      s.start();
+      m = { g, s };
+      mot.set(id, m);
+    }
+    m.g.gain.setTargetAtTime(vol, fx.currentTime, 0.08);
+    m.s.playbackRate.setTargetAtTime(pitch, fx.currentTime, 0.1);
+  } catch (e) {}
+}
+
 // Suono della soundboard (file mp3/wav/ogg): decodificato dal browser.
 export async function voce_effetto(file, vol) {
   if (!ctx) return;

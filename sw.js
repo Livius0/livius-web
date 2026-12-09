@@ -1,5 +1,5 @@
 // Cache dell'app: si apre anche con la rete lenta, e il browser la può installare.
-const CACHE = "livius-1796808051";
+const CACHE = "livius-1796822041";
 const FILES = ["./", "./index.html", "./livius_web.js", "./livius_web_bg.wasm", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

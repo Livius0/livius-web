@@ -93,7 +93,7 @@ export async function voce_start(onPacket) {
     },
     error: (e) => console.warn("[livius] voce, codifica:", e),
   });
-  encoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate: 40000, opus: { frameDuration: 20000 } });
+  encoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate: 28000, opus: { frameDuration: 20000 } });
 
   // Microfono: blocchi da 20 ms al codificatore (solo quando si parla, con 300 ms di coda).
   const src = ctx.createMediaStreamSource(stream);

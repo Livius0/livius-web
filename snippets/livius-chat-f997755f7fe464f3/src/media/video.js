@@ -461,7 +461,7 @@ function tabAudioStart(s, stream, onPacket) {
     },
     error: (e) => console.warn("[livius] audio della scheda, codifica:", e),
   });
-  enc.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 2, bitrate: 128000, opus: { frameDuration: 20000 } });
+  enc.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 2, bitrate: 96000, opus: { frameDuration: 20000 } });
   const srcNode = actx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
   const node = actx.createScriptProcessor(2048, 2, 2);
   let accL = new Float32Array(0), accR = new Float32Array(0), ts = 0, quiet = 0;

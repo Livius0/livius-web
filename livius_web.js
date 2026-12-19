@@ -1,6 +1,7 @@
 import { archivio_carica, archivio_scrivi, archivio_togli, scarica_file, scegli_file } from './snippets/livius-chat-f997755f7fe464f3/src/archivio.js';
 import { video_bitrate, video_start, video_switch_camera, video_watch_error, video_watch_push, video_watch_start, video_watch_stop, video_watch_take } from './snippets/livius-chat-f997755f7fe464f3/src/media/video.js';
 import { ambiente_carica, motore_loop, suono_play, voce_deaf, voce_effetto, voce_mute, voce_play } from './snippets/livius-chat-f997755f7fe464f3/src/media/voce.js';
+import { relay_rtt } from './snippets/livius-chat-f997755f7fe464f3/src/relay.js';
 import * as import1 from "./snippets/livius-chat-f997755f7fe464f3/src/media/voce.js"
 import * as import2 from "./snippets/livius-chat-f997755f7fe464f3/src/media/voce.js"
 import * as import3 from "./snippets/livius-chat-f997755f7fe464f3/src/media/video.js"
@@ -1527,6 +1528,10 @@ function __wbg_get_imports() {
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+        },
+        __wbg_relay_rtt_40cc46f2555b0f84: function(arg0, arg1) {
+            const ret = relay_rtt(getStringFromWasm0(arg0, arg1));
+            return ret;
         },
         __wbg_releaseLock_eddf1401c763f0b9: function(arg0) {
             arg0.releaseLock();

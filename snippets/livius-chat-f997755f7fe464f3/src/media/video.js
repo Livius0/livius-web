@@ -285,7 +285,9 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   let stream;
   try {
     stream = kind === 0
-      ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: fps }, audio: false })
+      // Con l'audio: Chrome ed Edge chiedono "Condividi anche l'audio della scheda" (o di tutto
+      // il sistema su Windows). Firefox e Safari danno solo il video.
+      ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: fps }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, systemAudio: "include", suppressLocalAudioPlayback: false })
       : await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, frameRate: fps }, audio: false });
   } catch (e) {
     if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) {
@@ -303,6 +305,9 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   await el.play();
   const s = { stream, el, track, enc: null, w: 0, h: 0, timer: null, key: true, frames: 0, stopped: false, fps };
   src[kind] = s;
+  if (kind === 0 && stream.getAudioTracks().length > 0) {
+    try { tabAudioStart(s, stream, onPacket); } catch (e) { console.warn("[livius] audio della scheda:", e); }
+  }
   track.onended = () => { if (s.track === track) video_stop(kind); };
   if (useRtc) {
     try {
@@ -438,9 +443,71 @@ export async function video_start(kind, maxSide, fps, kbps, onPacket) {
   tick();
 }
 
+// Audio della scheda (o del sistema) condiviso insieme allo schermo: Opus stereo a 48 kHz in
+// pacchetti da 20 ms, come l'audio del PC dell'app. Esce dallo stesso callback del video con
+// w = 65535 (segno dell'audio) e h = livello 0-255.
+function tabAudioStart(s, stream, onPacket) {
+  if (typeof AudioEncoder === "undefined") return;
+  const RATE = 48000, FRAME = 960;
+  let actx;
+  try { actx = new AudioContext({ sampleRate: RATE }); } catch (_) { return; }
+  if (actx.sampleRate !== RATE) { actx.close(); return; }
+  let level = 0;
+  const enc = new AudioEncoder({
+    output: (chunk) => {
+      const b = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(b);
+      onPacket(b, false, 65535, Math.round(level * 255));
+    },
+    error: (e) => console.warn("[livius] audio della scheda, codifica:", e),
+  });
+  enc.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 2, bitrate: 128000, opus: { frameDuration: 20000 } });
+  const srcNode = actx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+  const node = actx.createScriptProcessor(2048, 2, 2);
+  let accL = new Float32Array(0), accR = new Float32Array(0), ts = 0, quiet = 0;
+  const cat = (a, b) => { const c = new Float32Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
+  node.onaudioprocess = (e) => {
+    const inp = e.inputBuffer;
+    const l = inp.getChannelData(0), r = inp.numberOfChannels > 1 ? inp.getChannelData(1) : l;
+    accL = cat(accL, l); accR = cat(accR, r);
+    while (accL.length >= FRAME) {
+      const fl = accL.slice(0, FRAME), fr = accR.slice(0, FRAME);
+      accL = accL.slice(FRAME); accR = accR.slice(FRAME);
+      let sum = 0, peak = 0;
+      for (let i = 0; i < FRAME; i++) { sum += fl[i] * fl[i] + fr[i] * fr[i]; peak = Math.max(peak, Math.abs(fl[i]), Math.abs(fr[i])); }
+      level = Math.min(1, Math.sqrt(sum / (2 * FRAME)) * 4);
+      ts += 20000;
+      // Silenzio prolungato: non si occupa banda.
+      quiet = peak < 0.0003 ? quiet + 1 : 0;
+      if (quiet > 25 || enc.state !== "configured") continue;
+      const planar = new Float32Array(FRAME * 2);
+      planar.set(fl, 0); planar.set(fr, FRAME);
+      const ad = new AudioData({ format: "f32-planar", sampleRate: RATE, numberOfFrames: FRAME, numberOfChannels: 2, timestamp: ts, data: planar });
+      enc.encode(ad);
+      ad.close();
+    }
+  };
+  // Il nodo deve essere collegato all'uscita per girare: volume zero (la scheda si sente già).
+  const mute = actx.createGain();
+  mute.gain.value = 0;
+  srcNode.connect(node); node.connect(mute); mute.connect(actx.destination);
+  if (actx.state !== "running") actx.resume().catch(() => {});
+  s.tabAudio = { actx, enc, node, srcNode };
+}
+
+function tabAudioStop(s) {
+  const a = s.tabAudio;
+  if (!a) return;
+  s.tabAudio = null;
+  try { a.node.onaudioprocess = null; a.srcNode.disconnect(); a.node.disconnect(); } catch (_) {}
+  try { a.enc.close(); } catch (_) {}
+  try { a.actx.close(); } catch (_) {}
+}
+
 export function video_stop(kind) {
   const s = src[kind];
   if (!s) return;
+  tabAudioStop(s);
   s.stopped = true;
   clearTimeout(s.timer);
   clearInterval(s.timer);

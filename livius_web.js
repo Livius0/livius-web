@@ -1,6 +1,6 @@
 import { archivio_carica, archivio_scrivi, archivio_togli, scarica_file, scegli_file } from './snippets/livius-chat-710511177bbd37a6/src/archivio.js';
 import { rtc_answer, rtc_close, rtc_offer, rtc_rtt, rtc_send, rtc_state } from './snippets/livius-chat-710511177bbd37a6/src/media/rtc.js';
-import { video_bitrate, video_start, video_switch_camera, video_watch_error, video_watch_push, video_watch_start, video_watch_stop, video_watch_take } from './snippets/livius-chat-710511177bbd37a6/src/media/video.js';
+import { video_bitrate, video_start, video_switch_camera, video_watch_error, video_watch_info, video_watch_push, video_watch_start, video_watch_stop, video_watch_take, video_watch_upload } from './snippets/livius-chat-710511177bbd37a6/src/media/video.js';
 import { ambiente_carica, motore_loop, suono_play, voce_deaf, voce_effetto, voce_mute, voce_play } from './snippets/livius-chat-710511177bbd37a6/src/media/voce.js';
 import { relay_rtt } from './snippets/livius-chat-710511177bbd37a6/src/relay.js';
 import * as import1 from "./snippets/livius-chat-710511177bbd37a6/src/media/voce.js"
@@ -1942,18 +1942,26 @@ function __wbg_get_imports() {
             const ret = video_watch_error(arg0 >>> 0);
             return ret;
         },
+        __wbg_video_watch_info_70481d02db6d4d72: function(arg0) {
+            const ret = video_watch_info(arg0 >>> 0);
+            return ret;
+        },
         __wbg_video_watch_push_a94dbe30290884b3: function(arg0, arg1, arg2, arg3, arg4) {
             const ret = video_watch_push(arg0 >>> 0, getArrayU8FromWasm0(arg1, arg2), arg3 !== 0, arg4);
             return ret;
         },
-        __wbg_video_watch_start_143c55c6dba0dff8: function(arg0) {
-            video_watch_start(arg0 >>> 0);
+        __wbg_video_watch_start_6769fb3814430ceb: function(arg0, arg1) {
+            video_watch_start(arg0 >>> 0, arg1 !== 0);
         },
         __wbg_video_watch_stop_32b8346d4717f92d: function(arg0) {
             video_watch_stop(arg0 >>> 0);
         },
         __wbg_video_watch_take_3b38b0647c5e393b: function(arg0) {
             const ret = video_watch_take(arg0 >>> 0);
+            return ret;
+        },
+        __wbg_video_watch_upload_16740330bbbf5907: function(arg0) {
+            const ret = video_watch_upload(arg0 >>> 0);
             return ret;
         },
         __wbg_view_3b708d3bdaf3fc96: function(arg0) {
@@ -1977,6 +1985,9 @@ function __wbg_get_imports() {
         },
         __wbg_voce_play_00aca51865ec751f: function(arg0, arg1, arg2, arg3, arg4) {
             voce_play(getStringFromWasm0(arg0, arg1), arg2, getArrayU8FromWasm0(arg3, arg4));
+        },
+        __wbg_warn_228ff2257384d295: function(arg0) {
+            console.warn(arg0);
         },
         __wbg_wasClean_5318a54e8ede66d8: function(arg0) {
             const ret = arg0.wasClean;

@@ -609,12 +609,20 @@ export function video_key(kind) {
 }
 
 // Visione di uno stream: i pacchetti entrano, l'ultimo fotogramma si legge in RGBA.
-export function video_watch_start(id) {
+// `direct`: il fotogramma decodificato resta nella scheda video (lo disegna WebGL con
+// video_watch_frame), niente copia in RGBA: serve per lo schermo a 1080p 60.
+export function video_watch_start(id, direct) {
   video_watch_stop(id);
-  const d = { frame: null, err: false, canvas: new OffscreenCanvas(2, 2), dec: null, fresh: false };
+  const d = { frame: null, err: false, canvas: new OffscreenCanvas(2, 2), dec: null, fresh: false, direct: !!direct, vf: null };
   d.g = d.canvas.getContext("2d", { willReadFrequently: true });
   d.dec = new VideoDecoder({
     output: (f) => {
+      if (d.direct) {
+        if (d.vf) { try { d.vf.close(); } catch (_) {} }
+        d.vf = f;
+        d.fresh = true;
+        return;
+      }
       // Si legge in RGBA a ogni fotogramma: oltre 1280 di lato è troppa memoria per il browser.
       const [w, h] = size(f.displayWidth, f.displayHeight, PHONE ? 960 : 1280);
       if (d.canvas.width !== w || d.canvas.height !== h) { d.canvas.width = w; d.canvas.height = h; }
@@ -634,7 +642,7 @@ export function video_watch_push(id, data, key, ts) {
   if (d.err || d.dec.state !== "configured") {
     if (!key) return false;
     try { d.dec.close(); } catch (_) {}
-    video_watch_start(id);
+    video_watch_start(id, d.direct);
     return video_watch_push(id, data, key, ts);
   }
   // Decoder indietro: si salta al prossimo fotogramma chiave invece di accumulare.
@@ -660,6 +668,44 @@ export function video_watch_take(id) {
   return [w, h, new Uint8Array(img.data.buffer)];
 }
 
+// Schermo (direct): [w, h] se c'è un fotogramma nuovo, sennò null.
+export function video_watch_info(id) {
+  const d = dec.get(id);
+  // WebGL non ha potuto disegnarlo: si torna ai pixel in RGBA ([w, h, rgba]).
+  if (d && !d.direct) return video_watch_take(id);
+  if (!d || !d.fresh || !d.vf) return null;
+  d.fresh = false;
+  return [d.vf.displayWidth, d.vf.displayHeight];
+}
+
+// Carica il fotogramma nella texture legata adesso nel contesto WebGL della pagina (lo stesso
+// dell'interfaccia): una copia dentro la scheda video, niente pixel nel processore.
+let glCtx = null;
+export function video_watch_upload(id) {
+  const d = dec.get(id);
+  if (!d || !d.vf) return false;
+  if (!glCtx) {
+    const c = document.getElementById("livius");
+    glCtx = c && c.getContext("webgl2");
+  }
+  if (!glCtx) {
+    d.direct = false;
+    try { d.vf.close(); } catch (_) {}
+    d.vf = null;
+    return false;
+  }
+  try {
+    glCtx.texImage2D(glCtx.TEXTURE_2D, 0, glCtx.RGBA, glCtx.RGBA, glCtx.UNSIGNED_BYTE, d.vf);
+    return true;
+  } catch (e) {
+    console.warn("[livius] video, caricamento:", e);
+    d.direct = false;
+    try { d.vf.close(); } catch (_) {}
+    d.vf = null;
+    return false;
+  }
+}
+
 export function video_watch_error(id) {
   const d = dec.get(id);
   return !!(d && d.err);
@@ -667,6 +713,9 @@ export function video_watch_error(id) {
 
 export function video_watch_stop(id) {
   const d = dec.get(id);
-  if (d) { try { d.dec.close(); } catch (_) {} }
+  if (d) {
+    try { d.dec.close(); } catch (_) {}
+    if (d.vf) { try { d.vf.close(); } catch (_) {} }
+  }
   dec.delete(id);
 }

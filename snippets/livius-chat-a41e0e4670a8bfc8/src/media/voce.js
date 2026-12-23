@@ -18,6 +18,16 @@ let acc = new Float32Array(0);
 let ts = 0;
 let hang = 0;
 const peers = new Map();
+// Volume scelto per ogni persona (1 se non c'è).
+const volumi = new Map();
+// Microfono su richiesta (piazza pubblica): si entra ad ascoltare, il microfono si apre quando lo
+// si accende e si chiude poco dopo averlo spento.
+let suRichiesta = false;
+let bitrate = 28000;
+let pacchetto = null;
+let aprendo = false;
+let spento = 0;
+let errore = null;
 // Suoni della soundboard da mescolare al microfono (li sentono tutti) e da sentire qui.
 let effetto = new Float32Array(0);
 
@@ -54,15 +64,13 @@ async function apriMicrofono() {
   }
 }
 
-export async function voce_start(onPacket) {
-  if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") {
-    throw new Error("Questo browser non supporta la voce (serve WebCodecs: Chrome, Edge, Firefox o Safari recenti)");
-  }
+// Il microfono, con il motivo in parole se non si può usare.
+async function prendiMicrofono() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new Error("il browser non dà accesso al microfono (serve una pagina https)");
   }
   try {
-    stream = await apriMicrofono();
+    return await apriMicrofono();
   } catch (e) {
     if (e && e.name === "NotFoundError") throw new Error("nessun microfono trovato");
     if (e && e.name === "NotReadableError") throw new Error("il microfono è usato da un'altra app");
@@ -79,21 +87,47 @@ export async function voce_start(onPacket) {
     }
     throw e;
   }
+}
+
+export async function voce_start(onPacket, ascolto) {
+  suRichiesta = ascolto;
+  pacchetto = onPacket;
+  errore = null;
+  if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") {
+    throw new Error("Questo browser non supporta la voce (serve WebCodecs: Chrome, Edge, Firefox o Safari recenti)");
+  }
+  if (!suRichiesta) stream = await prendiMicrofono();
   // Alcuni telefoni non accettano 48 kHz fissi: si usa la frequenza del dispositivo e si
   // ricampiona qui (il codificatore Opus vuole 48 kHz).
   try { ctx = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" }); } catch (_) { ctx = new AudioContext({ latencyHint: "interactive" }); }
   // Non si aspetta: sul telefono senza un tocco la promessa resterebbe ferma per sempre.
   if (ctx.state !== "running") ctx.resume().catch(() => {});
+  if (stream) collegaMicrofono();
+  collegaUscita();
+}
 
+function configura() {
+  encoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate, opus: { frameDuration: 20000 } });
+}
+
+// Piazza pubblica: con tante persone vicine la voce si alleggerisce.
+export function voce_bitrate(b) {
+  if (b === bitrate) return;
+  bitrate = b;
+  if (encoder && encoder.state === "configured") configura();
+}
+
+// Microfono aperto (`stream`): dal suono ai pacchetti Opus.
+function collegaMicrofono() {
   encoder = new AudioEncoder({
     output: (chunk) => {
       const b = new Uint8Array(chunk.byteLength);
       chunk.copyTo(b);
-      onPacket(b, level);
+      if (pacchetto) pacchetto(b, level);
     },
     error: (e) => console.warn("[livius] voce, codifica:", e),
   });
-  encoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate: 28000, opus: { frameDuration: 20000 } });
+  configura();
 
   // Microfono: blocchi da 20 ms al codificatore (solo quando si parla, con 300 ms di coda).
   const src = ctx.createMediaStreamSource(stream);
@@ -131,7 +165,51 @@ export async function voce_start(onPacket) {
   src.connect(micNode);
   micNode.connect(silent);
   silent.connect(ctx.destination);
+}
 
+function spegniMicrofono() {
+  try { micNode && micNode.disconnect(); } catch (_) {}
+  try { encoder && encoder.state !== "closed" && encoder.close(); } catch (_) {}
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = encoder = micNode = null;
+  acc = new Float32Array(0);
+  level = 0;
+}
+
+// Microfono su richiesta: segue il tasto acceso/spento.
+async function segui() {
+  if (!suRichiesta || !ctx || aprendo) return;
+  if (muted || deaf) {
+    if (stream && !spento) {
+      const mio = (spento = setTimeout(() => {
+        if (spento === mio) { spento = 0; if (muted || deaf) spegniMicrofono(); }
+      }, 4000));
+    }
+    return;
+  }
+  if (spento) { clearTimeout(spento); spento = 0; }
+  if (stream) return;
+  aprendo = true;
+  const c = ctx;
+  try {
+    const s = await prendiMicrofono();
+    // Usciti (o spento di nuovo) mentre il browser chiedeva il permesso.
+    if (ctx !== c || muted || deaf) s.getTracks().forEach((t) => t.stop());
+    else { stream = s; collegaMicrofono(); }
+  } catch (e) {
+    errore = (e && e.message) || "microfono non disponibile";
+  }
+  aprendo = false;
+}
+
+export function voce_errore() {
+  const e = errore;
+  errore = null;
+  return e === null ? undefined : e;
+}
+
+function collegaUscita() {
+  const inRate = ctx.sampleRate;
   // Uscita: mescola le code di tutti i peer (a 48 kHz; se il dispositivo va a un'altra
   // frequenza si ricampiona l'uscita).
   outNode = ctx.createScriptProcessor(1024, 0, 1);
@@ -142,13 +220,14 @@ export async function voce_start(onPacket) {
     real.fill(0);
     out.fill(0);
     if (deaf) return;
-    for (const p of peers.values()) {
+    for (const [chi, p] of peers) {
+      const vol = volumi.has(chi) ? volumi.get(chi) : 1;
       if (!p.playing) {
-        if (p.buf.length >= PREBUFFER) p.playing = true;
+        if (p.buf.length >= p.scorta) p.playing = true;
         else continue;
       }
       const n = Math.min(out.length, p.buf.length);
-      for (let i = 0; i < n; i++) out[i] += p.buf[i];
+      for (let i = 0; i < n; i++) out[i] += p.buf[i] * vol;
       p.buf = p.buf.slice(n);
       if (p.buf.length === 0) p.playing = false;
     }
@@ -176,26 +255,40 @@ function ricampiona(x, from, to) {
 }
 
 export function voce_stop() {
-  try { micNode && micNode.disconnect(); } catch (_) {}
+  spegniMicrofono();
+  if (spento) { clearTimeout(spento); spento = 0; }
+  suRichiesta = false;
+  pacchetto = null;
+  volumi.clear();
   try { outNode && outNode.disconnect(); } catch (_) {}
-  try { encoder && encoder.state !== "closed" && encoder.close(); } catch (_) {}
   for (const p of peers.values()) {
     try { p.dec.close(); } catch (_) {}
   }
   peers.clear();
-  if (stream) stream.getTracks().forEach((t) => t.stop());
   if (ctx) ctx.close();
-  ctx = stream = encoder = micNode = outNode = null;
-  acc = new Float32Array(0);
-  level = 0;
+  ctx = outNode = null;
+}
+
+export function voce_volume(peer, v) {
+  volumi.set(peer, v);
+}
+
+// Non è più tra quelli che sentiamo: via il suo decodificatore.
+export function voce_togli(peer) {
+  const p = peers.get(peer);
+  if (!p) return;
+  try { p.dec.close(); } catch (_) {}
+  peers.delete(peer);
 }
 
 export function voce_mute(m) {
   muted = m;
+  segui();
 }
 
 export function voce_deaf(d) {
   deaf = d;
+  segui();
 }
 
 export function voce_level() {
@@ -206,7 +299,7 @@ export function voce_play(peer, seq, opus) {
   if (!ctx || deaf) return;
   let p = peers.get(peer);
   if (!p) {
-    p = { buf: new Float32Array(0), playing: false, dec: null };
+    p = { buf: new Float32Array(0), playing: false, dec: null, scorta: PREBUFFER };
     p.dec = new AudioDecoder({
       output: (ad) => {
         const n = ad.numberOfFrames;
@@ -214,7 +307,7 @@ export function voce_play(peer, seq, opus) {
         ad.copyTo(f, { planeIndex: 0, format: "f32-planar" });
         ad.close();
         p.buf = concat(p.buf, f);
-        if (p.buf.length > MAX_BUFFER) p.buf = p.buf.slice(p.buf.length - PREBUFFER);
+        if (p.buf.length > Math.max(MAX_BUFFER, p.scorta * 2.5)) p.buf = p.buf.slice(p.buf.length - p.scorta);
       },
       error: (e) => console.warn("[livius] voce, decodifica:", e),
     });
@@ -223,6 +316,12 @@ export function voce_play(peer, seq, opus) {
   }
   if (p.dec.state !== "configured") return;
   p.dec.decode(new EncodedAudioChunk({ type: "key", timestamp: seq * 20000, data: opus }));
+}
+
+// Voce che arriva a gruppi di `n` pacchetti: serve una scorta di due gruppi, sennò va a scatti.
+export function voce_scorta(peer, n) {
+  const p = peers.get(peer);
+  if (p) p.scorta = Math.max(PREBUFFER, n * 2 * FRAME);
 }
 
 // Suoni dell'interfaccia (già sintetizzati in Rust, 48 kHz mono).
